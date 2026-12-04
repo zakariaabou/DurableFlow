@@ -1,0 +1,21 @@
+name: Integration tests
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e ".[test]"
+      - run: |
+          cp .env.example .env
+          set -a
+          source .env
+          set +a
+          docker compose up -d --wait postgres
+          python -m pytest -v

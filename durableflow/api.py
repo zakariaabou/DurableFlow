@@ -1,0 +1,31 @@
+import asyncio
+from contextlib import asynccontextmanager
+
+from asyncpg import PostgresError
+from fastapi import FastAPI, HTTPException, Request
+from sqlalchemy.exc import SQLAlchemyError
+
+from durableflow.db import check_database, create_engine
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    engine = create_engine()
+    app.state.engine = engine
+    try:
+        yield
+    finally:
+        await engine.dispose()
+
+
+app = FastAPI(title="DurableFlow", lifespan=lifespan)
+
+
+@app.get("/health", responses={503: {"description": "Database unavailable"}})
+async def health(request: Request) -> dict[str, str]:
+    try:
+        async with asyncio.timeout(3):
+            await check_database(request.app.state.engine)
+    except (OSError, PostgresError, SQLAlchemyError) as exc:
+        raise HTTPException(503, detail="Database unavailable") from exc
+    return {"database": "ok"}
