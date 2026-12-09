@@ -2,9 +2,9 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.1, étape 1
+## Démarrage local · v0.1, étape 2
 
-Cette étape fournit `GET /health`. L’API tourne dans le terminal et PostgreSQL dans Docker. Utiliser Bash (Linux ou WSL), Python 3.11 ou supérieur et Docker Compose v2 avec le port local 5432 disponible.
+Cette étape permet de soumettre un workflow et de consulter son état. L’API tourne dans le terminal et PostgreSQL dans Docker. Utiliser Bash (Linux ou WSL), Python 3.11 ou supérieur et Docker Compose v2 avec le port local 5432 disponible.
 
 Depuis la racine du dépôt, préparer l’environnement une fois. Les identifiants de démonstration sont réservés au développement local. Si le mot de passe change, adapter aussi l’URL avant la première initialisation du volume.
 
@@ -23,6 +23,7 @@ set -a
 source .env
 set +a
 docker compose up -d --wait postgres
+alembic upgrade head
 python -m pytest -v
 uvicorn durableflow.api:app --reload
 ```
@@ -45,3 +46,13 @@ Soumettre un workflow à une seule tâche avec `POST /workflows`, le faire exéc
 ## Démonstration prévue
 
 Le workflow lit une candidature fictive, extrait les compétences et enregistre un rapport. On arrête le premier worker après l’écriture du rapport et avant qu’il déclare la tâche terminée. Un second worker reprend la dernière tâche. Le workflow se termine avec deux tentatives pour cette tâche et un seul rapport en base.
+
+## Essayer la persistance
+
+Dans Swagger, appeler `POST /workflows` avec le corps suivant.
+
+```json
+{"name": "extract_skills", "input": {"text": "Python et PostgreSQL"}}
+```
+
+La réponse HTTP 202 contient un identifiant. Le copier dans `GET /workflows/{run_id}` pour consulter la tâche, son entrée et son état `pending`. Redémarrer Uvicorn et refaire le GET avec le même identifiant. L’exécution par un worker est prévue à l’étape 3.
