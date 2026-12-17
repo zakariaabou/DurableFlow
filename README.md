@@ -2,41 +2,50 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.1, étape 2
+## Démarrage local · v0.1, étape 3
 
-Cette étape permet de soumettre un workflow et de consulter son état. L’API tourne dans le terminal et PostgreSQL dans Docker. Utiliser Bash (Linux ou WSL), Python 3.11 ou supérieur et Docker Compose v2 avec le port local 5432 disponible.
-
-Depuis la racine du dépôt, préparer l’environnement une fois. Les identifiants de démonstration sont réservés au développement local. Si le mot de passe change, adapter aussi l’URL avant la première initialisation du volume.
+Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
 ```bash
+cp -n .env.example .env
+docker compose up --build -d
+```
+
+Le service migrate applique les migrations Alembic avant le démarrage de l’API et du worker. Le worker traite aussi les anciennes demandes en attente de l’étape 2.
+
+Dans [Swagger](http://127.0.0.1:8000/docs), envoyer ce JSON à `POST /workflows`.
+
+```json
+{"name":"extract_skills","input":{"text":"Python, FastAPI et PostgreSQL"}}
+```
+
+Copier l’identifiant de la réponse 202 dans `GET /workflows/{run_id}`. Une fois le statut à `succeeded`, vérifier que `tasks[0].result` contient `["Python", "FastAPI", "PostgreSQL"]`. Le worker reconnaît six mots entiers, sans distinction de casse, dans l’ordre Python, FastAPI, PostgreSQL, SQL, Docker, Redis.
+
+Pour observer l’attente, lancer `docker compose stop worker`, soumettre une nouvelle demande et vérifier le statut `pending`. Relancer avec `docker compose start worker`. Un arrêt brutal pendant le traitement peut laisser la tâche en `running`. La reprise automatique est prévue à l’étape 5.
+
+## Tests avec Python 3.11 ou supérieur
+
+Utiliser une base locale de développement. Les tests de persistance supposent que le worker est arrêté. Les commandes suivantes conservent le volume PostgreSQL.
+
+```bash
+docker compose stop worker
+docker compose up -d --wait postgres
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e ".[test]"
-cp -n .env.example .env
-```
-
-Dans chaque nouveau terminal, activer l’environnement et exporter la configuration.
-
-```bash
-source .venv/bin/activate
 set -a
 source .env
 set +a
-docker compose up -d --wait postgres
 alembic upgrade head
 python -m pytest -v
-uvicorn durableflow.api:app --reload
+docker compose up -d
 ```
 
-Ouvrir [Swagger](http://127.0.0.1:8000/docs) et appeler `GET /health`. Une requête SQL réussie donne HTTP 200 et `{"database":"ok"}`. Dans un second terminal, exécuter `docker compose stop postgres` et vérifier HTTP 503. Relancer `docker compose up -d --wait postgres` et vérifier le retour à HTTP 200.
-
-## Premier jalon
-
-Soumettre un workflow à une seule tâche avec `POST /workflows`, le faire exécuter par un worker, puis consulter le résultat enregistré avec `GET /workflows/{id}`.
+La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce scénario soumet une demande, vérifie le résultat, redémarre l’API et le worker et compare les données relues.
 
 ## Feuille de route
 
-- [ ] Démarrer l’API, le worker et PostgreSQL avec Docker Compose.
+- [x] Démarrer l’API, le worker et PostgreSQL avec Docker Compose.
 - [ ] Exécuter un workflow selon les dépendances entre ses tâches.
 - [ ] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
 - [ ] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
@@ -47,12 +56,3 @@ Soumettre un workflow à une seule tâche avec `POST /workflows`, le faire exéc
 
 Le workflow lit une candidature fictive, extrait les compétences et enregistre un rapport. On arrête le premier worker après l’écriture du rapport et avant qu’il déclare la tâche terminée. Un second worker reprend la dernière tâche. Le workflow se termine avec deux tentatives pour cette tâche et un seul rapport en base.
 
-## Essayer la persistance
-
-Dans Swagger, appeler `POST /workflows` avec le corps suivant.
-
-```json
-{"name": "extract_skills", "input": {"text": "Python et PostgreSQL"}}
-```
-
-La réponse HTTP 202 contient un identifiant. Le copier dans `GET /workflows/{run_id}` pour consulter la tâche, son entrée et son état `pending`. Redémarrer Uvicorn et refaire le GET avec le même identifiant. L’exécution par un worker est prévue à l’étape 3.

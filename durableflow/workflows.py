@@ -41,17 +41,37 @@ async def submit_workflow(payload: WorkflowRequest, request: Request):
 
 @router.get("/{run_id}")
 async def get_workflow(run_id: UUID, request: Request):
+    # A single query keeps workflow and task statuses in the same snapshot.
+    query = text("""
+        SELECT w.id, w.name, w.status, w.created_at, w.finished_at,
+               t.id AS task_id, t.name AS task_name, t.status AS task_status,
+               t.input, t.result, t.error, t.attempt
+        FROM workflow_runs w
+        LEFT JOIN task_runs t ON t.workflow_run_id = w.id
+        WHERE w.id = :id ORDER BY t.id
+    """)
     async with request.app.state.engine.connect() as conn:
-        run = (await conn.execute(
-            text("SELECT id, name, status, created_at, finished_at FROM workflow_runs WHERE id = :id"),
-            {"id": run_id},
-        )).mappings().one_or_none()
-        if run is None:
-            raise HTTPException(404, detail="Workflow not found")
+        rows = (await conn.execute(query, {"id": run_id})).all()
+    if not rows:
+        raise HTTPException(404, detail="Workflow not found")
 
-        tasks = (await conn.execute(
-            text("SELECT id, name, status, input, result, error, attempt "
-                 "FROM task_runs WHERE workflow_run_id = :id ORDER BY id"),
-            {"id": run_id},
-        )).mappings().all()
-    return {**run, "tasks": [dict(task) for task in tasks]}
+    run = rows[0]
+    return {
+        "id": run.id,
+        "name": run.name,
+        "status": run.status,
+        "created_at": run.created_at,
+        "finished_at": run.finished_at,
+        "tasks": [
+            {
+                "id": row.task_id,
+                "name": row.task_name,
+                "status": row.task_status,
+                "input": row.input,
+                "result": row.result,
+                "error": row.error,
+                "attempt": row.attempt,
+            }
+            for row in rows if row.task_id is not None
+        ],
+    }

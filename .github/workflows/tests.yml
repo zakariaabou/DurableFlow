@@ -20,3 +20,9 @@ jobs:
           docker compose up -d --wait postgres
           alembic upgrade head
           python -m pytest -v
+      - name: Test the running API and worker after restart
+        run: |
+          docker compose up --build -d
+          python tests/check_compose.py
+      - if: failure()
+        run: docker compose logs --tail 60
