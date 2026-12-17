@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
+from durableflow.definitions import WORKFLOWS, execution_order
+
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
 
@@ -16,13 +18,20 @@ class SkillsInput(BaseModel):
 
 class WorkflowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["extract_skills"]
+    name: Literal["extract_skills", "candidate_report", "candidate_summary"]
     input: SkillsInput
 
 
 @router.post("", status_code=202)
 async def submit_workflow(payload: WorkflowRequest, request: Request):
+    graph = WORKFLOWS[payload.name]
+    try:
+        order = execution_order(graph)
+    except ValueError as exc:
+        raise HTTPException(422, detail="Invalid workflow dependencies") from exc
+
     run_id = uuid4()
+    ids = {name: uuid4() for name in order}
     async with request.app.state.engine.begin() as conn:
         await conn.execute(
             text("INSERT INTO workflow_runs (id, name) VALUES (:id, :name)"),
@@ -32,10 +41,26 @@ async def submit_workflow(payload: WorkflowRequest, request: Request):
             "INSERT INTO task_runs (id, workflow_run_id, name, input) "
             "VALUES (:id, :run_id, :name, :input)"
         ).bindparams(bindparam("input", type_=JSONB))
-        await conn.execute(insert_task, {
-            "id": uuid4(), "run_id": run_id,
-            "name": payload.name, "input": payload.input.model_dump(),
-        })
+        tasks = [
+            {
+                "id": ids[name],
+                "run_id": run_id,
+                "name": name,
+                "input": {} if graph[name] else payload.input.model_dump(),
+            }
+            for name in order
+        ]
+        await conn.execute(insert_task, tasks)
+        edges = [
+            {"task": ids[name], "parent": ids[parent]}
+            for name in order
+            for parent in graph[name]
+        ]
+        if edges:
+            await conn.execute(
+                text("INSERT INTO task_dependencies (task_id, parent_id) VALUES (:task, :parent)"),
+                edges,
+            )
     return {"id": run_id, "status": "pending"}
 
 
@@ -45,7 +70,10 @@ async def get_workflow(run_id: UUID, request: Request):
     query = text("""
         SELECT w.id, w.name, w.status, w.created_at, w.finished_at,
                t.id AS task_id, t.name AS task_name, t.status AS task_status,
-               t.input, t.result, t.error, t.attempt
+               t.input, t.result, t.error, t.attempt,
+               ARRAY(SELECT p.name FROM task_dependencies d
+                     JOIN task_runs p ON p.id = d.parent_id
+                     WHERE d.task_id = t.id ORDER BY p.name) AS parents
         FROM workflow_runs w
         LEFT JOIN task_runs t ON t.workflow_run_id = w.id
         WHERE w.id = :id ORDER BY t.id
@@ -71,6 +99,7 @@ async def get_workflow(run_id: UUID, request: Request):
                 "result": row.result,
                 "error": row.error,
                 "attempt": row.attempt,
+                "depends_on": row.parents,
             }
             for row in rows if row.task_id is not None
         ],

@@ -2,7 +2,7 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.1, étape 3
+## Démarrage local · v0.2, étape 4
 
 Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
@@ -22,6 +22,28 @@ Dans [Swagger](http://127.0.0.1:8000/docs), envoyer ce JSON à `POST /workflows`
 Copier l’identifiant de la réponse 202 dans `GET /workflows/{run_id}`. Une fois le statut à `succeeded`, vérifier que `tasks[0].result` contient `["Python", "FastAPI", "PostgreSQL"]`. Le worker reconnaît six mots entiers, sans distinction de casse, dans l’ordre Python, FastAPI, PostgreSQL, SQL, Docker, Redis.
 
 Pour observer l’attente, lancer `docker compose stop worker`, soumettre une nouvelle demande et vérifier le statut `pending`. Relancer avec `docker compose start worker`. Un arrêt brutal pendant le traitement peut laisser la tâche en `running`. La reprise automatique est prévue à l’étape 5.
+
+## Dépendances
+
+Dans Swagger, envoyer à `POST /workflows` la demande suivante.
+
+```json
+{"name":"candidate_report","input":{"text":"Python et Docker"}}
+```
+
+`read_candidate` transmet le texte à `extract_skills`. Ensuite `save_report` écrit un rapport dans PostgreSQL. Dans `GET /workflows/{run_id}`, repérer les tâches par nom. Le champ `depends_on` liste leurs parents directs. Le champ `input` reçoit les résultats des parents à la réservation.
+
+Remplacer le nom du workflow par `candidate_summary` pour ajouter le comptage des mots. Pour essayer les deux branches avec deux workers, lancer `docker compose up -d --scale worker=2`.
+
+```mermaid
+flowchart TD
+    A[read_candidate] --> B[extract_skills]
+    A --> C[count_words]
+    B --> D[save_report]
+    C --> D
+```
+
+Le rapport contient les compétences Python et Docker et un total de trois mots. Si une tâche échoue, les tâches encore en attente passent à `skipped`. Les branches déjà en cours terminent avant le passage du workflow à `failed`.
 
 ## Tests avec Python 3.11 ou supérieur
 
@@ -46,7 +68,7 @@ La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce 
 ## Feuille de route
 
 - [x] Démarrer l’API, le worker et PostgreSQL avec Docker Compose.
-- [ ] Exécuter un workflow selon les dépendances entre ses tâches.
+- [x] Exécuter un workflow selon les dépendances entre ses tâches.
 - [ ] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
 - [ ] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
 - [ ] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
