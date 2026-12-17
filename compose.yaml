@@ -1,3 +1,8 @@
+x-app: &app
+  build: .
+  environment:
+    DATABASE_URL: postgresql+asyncpg://durableflow:${POSTGRES_PASSWORD}@postgres:5432/durableflow
+
 services:
   postgres:
     image: postgres:16
@@ -14,6 +19,30 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: uvicorn durableflow.api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: python -m durableflow.worker
+    restart: on-failure
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
