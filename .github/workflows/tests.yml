@@ -18,4 +18,5 @@ jobs:
           source .env
           set +a
           docker compose up -d --wait postgres
+          alembic upgrade head
           python -m pytest -v

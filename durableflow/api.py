@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from durableflow.db import check_database, create_engine
+from durableflow.workflows import router as workflow_router
 
 
 @asynccontextmanager
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="DurableFlow", lifespan=lifespan)
+app.include_router(workflow_router)
 
 
 @app.get("/health", responses={503: {"description": "Database unavailable"}})
