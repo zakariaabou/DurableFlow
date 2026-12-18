@@ -70,7 +70,12 @@ async def get_workflow(run_id: UUID, request: Request):
     query = text("""
         SELECT w.id, w.name, w.status, w.created_at, w.finished_at,
                t.id AS task_id, t.name AS task_name, t.status AS task_status,
-               t.input, t.result, t.error, t.attempt,
+               t.input, t.result, t.error, t.attempt, t.max_attempts,
+               t.lease_expires_at, t.next_attempt_at,
+               COALESCE((
+                   SELECT jsonb_agg(to_jsonb(a) - 'task_id' ORDER BY a.attempt)
+                   FROM task_attempts a WHERE a.task_id = t.id
+               ), '[]'::jsonb) AS attempts,
                ARRAY(SELECT p.name FROM task_dependencies d
                      JOIN task_runs p ON p.id = d.parent_id
                      WHERE d.task_id = t.id ORDER BY p.name) AS parents
@@ -99,6 +104,10 @@ async def get_workflow(run_id: UUID, request: Request):
                 "result": row.result,
                 "error": row.error,
                 "attempt": row.attempt,
+                "attempts": row.attempts,
+                "max_attempts": row.max_attempts,
+                "lease_expires_at": row.lease_expires_at,
+                "next_attempt_at": row.next_attempt_at,
                 "depends_on": row.parents,
             }
             for row in rows if row.task_id is not None
