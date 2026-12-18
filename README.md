@@ -2,7 +2,7 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.2, étape 4
+## Démarrage local · v0.2, étape 5
 
 Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
@@ -21,7 +21,15 @@ Dans [Swagger](http://127.0.0.1:8000/docs), envoyer ce JSON à `POST /workflows`
 
 Copier l’identifiant de la réponse 202 dans `GET /workflows/{run_id}`. Une fois le statut à `succeeded`, vérifier que `tasks[0].result` contient `["Python", "FastAPI", "PostgreSQL"]`. Le worker reconnaît six mots entiers, sans distinction de casse, dans l’ordre Python, FastAPI, PostgreSQL, SQL, Docker, Redis.
 
-Pour observer l’attente, lancer `docker compose stop worker`, soumettre une nouvelle demande et vérifier le statut `pending`. Relancer avec `docker compose start worker`. Un arrêt brutal pendant le traitement peut laisser la tâche en `running`. La reprise automatique est prévue à l’étape 5.
+Pour observer l’attente, lancer `docker compose stop worker`, soumettre une nouvelle demande et vérifier le statut `pending`. Relancer avec `docker compose start worker`. Pour une mise à niveau depuis l’étape 4, arrêter les anciens workers avant de lancer les migrations. Les tâches en cours de l’ancienne version sont considérées comme expirées.
+
+## Reprise après panne
+
+Chaque worker réserve une tâche pour 15 secondes et renouvelle sa réservation toutes les 5 secondes. Un autre worker détecte une réservation expirée lors de son prochain passage. Une expiration, un TimeoutError ou un ConnectionError pendant le traitement déclenche une nouvelle tentative après 1 puis 2 secondes, avec 3 tentatives au total. Les autres erreurs de traitement sont définitives.
+
+Le GET expose `attempts`, `lease_expires_at` et `next_attempt_at`. Une tentative expirée perd le droit de renouveler sa réservation et d’écrire le résultat. Cette protection couvre les écritures effectuées par le moteur dans sa transaction de fin de tâche.
+
+Pour reproduire la panne dans l’environnement de test décrit ci-dessous, arrêter le service worker puis exécuter `python -m pytest -v tests/test_recovery.py`. Le test de panne lance deux processus dédiés et tue le premier après un renouvellement. Il faut compter environ 25 secondes.
 
 ## Dépendances
 
@@ -69,7 +77,7 @@ La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce 
 
 - [x] Démarrer l’API, le worker et PostgreSQL avec Docker Compose.
 - [x] Exécuter un workflow selon les dépendances entre ses tâches.
-- [ ] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
+- [x] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
 - [ ] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
 - [ ] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
 - [ ] Tester les pannes et les accès concurrents avec pytest et GitHub Actions.
