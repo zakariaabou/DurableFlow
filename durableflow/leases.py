@@ -1,6 +1,7 @@
 import asyncio
 import os
 import socket
+from threading import Event
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -45,10 +46,11 @@ async def renew(engine: AsyncEngine, task: dict) -> bool:
         return result.rowcount == 1
 
 
-async def heartbeat(engine: AsyncEngine, task: dict):
+async def heartbeat(engine: AsyncEngine, task: dict, stopped: Event):
     while True:
         await asyncio.sleep(HEARTBEAT_SECONDS)
         if not await renew(engine, task):
+            stopped.set()
             return
 
 
@@ -66,7 +68,9 @@ async def schedule_retry(conn: AsyncConnection, task: dict, error: str) -> bool:
     if task["attempt"] >= task["max_attempts"]:
         return False
 
-    delay = 2 ** (task["attempt"] - 1)
+    # Each manual retry grants three new attempts, keeping the lifetime counter.
+    remaining = task["max_attempts"] - task["attempt"]
+    delay = 1 if remaining >= 2 else 2
     result = await conn.execute(
         text("""
             UPDATE task_runs SET status = 'pending', lease_token = NULL, lease_expires_at = NULL,

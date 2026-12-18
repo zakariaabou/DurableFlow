@@ -2,7 +2,7 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.2, étape 6
+## Démarrage local · v1.0, étape 7
 
 Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
@@ -79,7 +79,7 @@ La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce 
 - [x] Exécuter un workflow selon les dépendances entre ses tâches.
 - [x] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
 - [x] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
-- [ ] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
+- [x] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
 - [ ] Tester les pannes et les accès concurrents avec pytest et GitHub Actions.
 
 ## Vérifier la reprise après écriture du rapport
@@ -98,3 +98,26 @@ docker compose start worker
 ```
 
 Le test arrête un processus dédié juste après la validation du rapport. Il vérifie que le rapport existe pendant que la tâche est encore en cours, puis lance un second processus. Après expiration, la lecture et l’extraction comptent chacune une tentative. L’écriture en compte deux et le rapport conserve son identifiant initial.
+
+## Supervision
+
+La migration 0005 enregistre les changements de statut dans la transaction PostgreSQL qui les effectue. Pour les anciennes exécutions, le premier événement décrit l’état au moment de la migration. Les identifiants sont croissants et peuvent comporter des intervalles.
+
+| Route | Utilisation |
+| --- | --- |
+| GET /workflows/{id}/events?after=0 | Lire au plus 100 événements, puis reprendre après le dernier identifiant reçu |
+| GET /workflows/{id}/replay | Reconstruire les statuts du workflow et de ses tâches depuis le journal |
+| POST /workflows/{id}/cancel | Annuler les tâches en attente et invalider les réservations en cours |
+| GET /workflows/dead-letter | Consulter les tâches en échec définitif |
+| POST /workflows/{id}/retry | Relancer les tâches échouées et ignorées avec trois nouvelles tentatives chacune |
+
+Pour observer le flux, ouvrir la console du navigateur sur la page Swagger et remplacer UUID par l’identifiant obtenu à la soumission.
+
+```js
+const stream = new WebSocket("ws://127.0.0.1:8000/workflows/UUID/ws?after=0")
+stream.onmessage = event => console.log(JSON.parse(event.data))
+```
+
+À la reconnexion, remplacer 0 par le dernier identifiant traité. Le serveur lit le journal toutes les 500 ms lorsqu’il attend de nouveaux événements. Redis réveille les workers après une soumission, une relance ou une réussite. Si Redis devient indisponible, les workers continuent à consulter PostgreSQL.
+
+L’annulation préserve les résultats déjà validés. Un traitement Python peut continuer jusqu’à son prochain contrôle du signal d’arrêt ou jusqu’à son retour. Son ancien jeton empêche la validation d’un résultat tardif.

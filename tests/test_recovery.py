@@ -22,7 +22,7 @@ def submit(client, name="extract_skills"):
 def run_worker(run_id, block):
     if block:
         # Simulate a long synchronous task without changing production handlers.
-        worker.execute_task = lambda name, inputs: time.sleep(120)
+        worker.execute_task = lambda name, inputs, stopped: stopped.wait(120)
 
     async def consume():
         engine = create_engine()

@@ -1,4 +1,5 @@
 import re
+from threading import Event
 
 SKILLS = ("Python", "FastAPI", "PostgreSQL", "SQL", "Docker", "Redis")
 
@@ -8,7 +9,10 @@ def extract_skills(text: str) -> list[str]:
     return [skill for skill in SKILLS if skill.casefold() in words]
 
 
-def execute_task(name: str, inputs: dict):
+def execute_task(name: str, inputs: dict, stopped: Event | None = None):
+    # Long-running handlers can repeat this check between units of work.
+    if stopped is not None and stopped.is_set():
+        return None
     if name == "read_candidate":
         return inputs["text"]
     if name == "extract_skills":

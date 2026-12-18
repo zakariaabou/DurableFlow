@@ -8,6 +8,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from durableflow.definitions import WORKFLOWS, execution_order
 
+from durableflow.notifications import notify
+
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
 
@@ -61,6 +63,7 @@ async def submit_workflow(payload: WorkflowRequest, request: Request):
                 text("INSERT INTO task_dependencies (task_id, parent_id) VALUES (:task, :parent)"),
                 edges,
             )
+    await notify()
     return {"id": run_id, "status": "pending"}
 
 
