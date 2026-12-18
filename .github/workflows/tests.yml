@@ -1,8 +1,19 @@
 name: Integration tests
-on: pull_request
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  crash-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/demo_crash.py
+
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 8

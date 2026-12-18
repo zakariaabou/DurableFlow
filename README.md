@@ -2,7 +2,29 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v1.0, étape 7
+## Reproduire une panne en une commande
+
+Depuis un clone neuf, avec Python 3.11+ et Docker Compose v2 en cours d’exécution, lancer depuis la racine du dépôt sous Linux ou WSL.
+
+```bash
+python3 scripts/demo_crash.py
+```
+
+Sous Windows avec le lanceur Python, utiliser `py -3 scripts/demo_crash.py`. Le script utilise la bibliothèque standard sur l’hôte. Docker installe les dépendances dans l’image et démarre une base PostgreSQL temporaire ainsi qu’une API accessible uniquement dans le conteneur de démo. Le premier lancement inclut la construction de l’image.
+
+Le premier worker quitte volontairement avec le code 73 après le commit du rapport. Le script interroge PostgreSQL et l’API avant de démarrer le second worker. La réservation expire au bout de 15 secondes, puis le moteur reprogramme la tâche. Le script compare le rapport initial au résultat final et retourne un code non nul si une vérification échoue.
+
+| Vérification | Résultat attendu |
+| --- | --- |
+| Lecture de la candidature | 1 tentative |
+| Extraction des compétences | 1 tentative |
+| Enregistrement du rapport | 2 tentatives, expired puis succeeded |
+| Rapport PostgreSQL | 1 ligne, même identifiant et mêmes compétences |
+| Workflow | succeeded |
+
+Le script supprime les conteneurs et volumes de son propre projet Compose à la sortie. Pour consulter les workflows dans Swagger, utiliser le démarrage local ci-dessous.
+
+## Démarrage local · v1.0
 
 Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
@@ -80,7 +102,7 @@ La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce 
 - [x] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
 - [x] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
 - [x] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
-- [ ] Tester les pannes et les accès concurrents avec pytest et GitHub Actions.
+- [x] Tester les pannes et les accès concurrents avec pytest et GitHub Actions.
 
 ## Vérifier la reprise après écriture du rapport
 
