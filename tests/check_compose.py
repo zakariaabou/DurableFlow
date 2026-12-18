@@ -64,6 +64,14 @@ def main():
     wait_for_api()
     assert get_run(url) == run
     assert get_run(report_url) == report
+    subprocess.run(["docker", "compose", "stop", "redis"], check=True)
+    try:
+        fallback_url, fallback = submit_and_wait("candidate_report")
+        replay = get_run(f"{fallback_url}/replay")
+        assert replay["status"] == fallback["status"]
+        assert replay["tasks"] == {t["name"]: t["status"] for t in fallback["tasks"]}
+    finally:
+        subprocess.run(["docker", "compose", "start", "redis"], check=True)
 
 
 if __name__ == "__main__":

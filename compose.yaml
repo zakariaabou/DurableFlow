@@ -1,9 +1,13 @@
 x-app: &app
   build: .
   environment:
+    REDIS_URL: redis://redis:6379/0
     DATABASE_URL: postgresql+asyncpg://durableflow:${POSTGRES_PASSWORD}@postgres:5432/durableflow
 
 services:
+  redis:
+    image: redis:7-alpine
+
   postgres:
     image: postgres:16
     environment:

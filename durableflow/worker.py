@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from threading import Event
 from uuid import UUID
 
 from sqlalchemy import bindparam, text
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from durableflow.db import create_engine
 from durableflow.leases import close_attempt, heartbeat, reserve, schedule_retry
+from durableflow.notifications import notify, wait_for_work
 from durableflow.reports import get_or_create_report
 from durableflow.tasks import execute_task
 
@@ -159,10 +161,11 @@ async def run_once(engine: AsyncEngine, run_id: UUID | None = None) -> bool:
     if task is None:
         return False
 
-    pulse = asyncio.create_task(heartbeat(engine, task))
+    stopped = Event()
+    pulse = asyncio.create_task(heartbeat(engine, task, stopped))
     try:
         # Keep the event loop free to renew the lease during synchronous work.
-        result = await asyncio.to_thread(execute_task, task["name"], task["input"])
+        result = await asyncio.to_thread(execute_task, task["name"], task["input"], stopped)
     except Exception as exc:
         logger.exception("Task %s failed", task["id"])
         await finish_task(
@@ -170,7 +173,8 @@ async def run_once(engine: AsyncEngine, run_id: UUID | None = None) -> bool:
             retryable=isinstance(exc, (TimeoutError, ConnectionError)),
         )
     else:
-        await finish_task(engine, task, result)
+        if not stopped.is_set() and await finish_task(engine, task, result):
+            await notify()
     finally:
         pulse.cancel()
         with suppress(asyncio.CancelledError):
@@ -183,7 +187,7 @@ async def main():
     try:
         while True:
             if not await run_once(engine):
-                await asyncio.sleep(1)
+                await wait_for_work()
     finally:
         await engine.dispose()
 

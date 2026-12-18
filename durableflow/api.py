@@ -5,6 +5,8 @@ from asyncpg import PostgresError
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
+from durableflow.control import router as control_router
+from durableflow.events import router as event_router
 from durableflow.db import check_database, create_engine
 from durableflow.workflows import router as workflow_router
 
@@ -20,6 +22,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="DurableFlow", lifespan=lifespan)
+app.include_router(control_router)
+app.include_router(event_router)
 app.include_router(workflow_router)
 
 
