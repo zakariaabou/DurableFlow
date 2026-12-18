@@ -1,14 +1,15 @@
 import asyncio
 import logging
 from contextlib import suppress
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from durableflow.db import create_engine
 from durableflow.leases import close_attempt, heartbeat, reserve, schedule_retry
+from durableflow.reports import get_or_create_report
 from durableflow.tasks import execute_task
 
 logger = logging.getLogger(__name__)
@@ -69,24 +70,42 @@ async def claim_task(engine: AsyncEngine, run_id: UUID | None = None):
         return task
 
 
-async def finish_task(engine: AsyncEngine, task: dict, result, error: str | None = None,
-                      *, retryable: bool = False) -> bool:
+async def lock_owned_task(conn: AsyncConnection, task: dict) -> bool:
+    await conn.execute(
+        text("SELECT id FROM workflow_runs WHERE id = :workflow_run_id FOR UPDATE"),
+        task,
+    )
+    # Validate ownership before any writes, including the report insert.
+    owned = await conn.scalar(
+        text("""
+            SELECT id FROM task_runs
+            WHERE id = :id AND status = 'running' AND lease_token = :lease_token
+              AND lease_expires_at > clock_timestamp()
+            FOR UPDATE
+        """),
+        task,
+    )
+    return owned is not None
+
+
+async def persist_report(engine: AsyncEngine, task: dict, content: dict) -> dict | None:
     async with engine.begin() as conn:
-        await conn.execute(
-            text("SELECT id FROM workflow_runs WHERE id = :workflow_run_id FOR UPDATE"),
-            task,
-        )
-        # Validate ownership before any writes, including the report insert.
-        owned = await conn.scalar(
-            text("""
-                SELECT id FROM task_runs
-                WHERE id = :id AND status = 'running' AND lease_token = :lease_token
-                  AND lease_expires_at > clock_timestamp()
-                FOR UPDATE
-            """),
-            task,
-        )
-        if owned is None:
+        if not await lock_owned_task(conn, task):
+            return None
+        return await get_or_create_report(conn, task["id"], content)
+
+
+async def finish_task(
+    engine: AsyncEngine, task: dict, result, error: str | None = None, *, retryable: bool = False
+) -> bool:
+    if task["name"] == "save_report" and error is None:
+        result = await persist_report(engine, task, result)
+        if result is None:
+            return False
+
+    # The lease may have changed since the report transaction committed.
+    async with engine.begin() as conn:
+        if not await lock_owned_task(conn, task):
             return False
 
         await close_attempt(conn, task, "failed" if error else "succeeded", error)
@@ -98,17 +117,6 @@ async def finish_task(engine: AsyncEngine, task: dict, result, error: str | None
 
 async def finalize(conn, task: dict, result, error: str | None):
     run = {"id": task["workflow_run_id"]}
-    if task["name"] == "save_report" and error is None:
-        report_id = uuid4()
-        await conn.execute(
-            text("""
-                INSERT INTO reports (id, task_run_id, content)
-                VALUES (:id, :task_id, :content)
-            """).bindparams(bindparam("content", type_=JSONB)),
-            {"id": report_id, "task_id": task["id"], "content": result},
-        )
-        result = {"report_id": str(report_id), **result}
-
     await conn.execute(
         text("""
             UPDATE task_runs SET status = :status, result = :result, error = :error,

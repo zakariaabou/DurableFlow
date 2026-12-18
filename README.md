@@ -2,7 +2,7 @@
 
 DurableFlow est un projet de moteur de workflows Python conçu pour reprendre l’exécution après la panne d’un worker. PostgreSQL conserve l’état des tâches et les résultats. FastAPI permet de lancer un workflow et d’en consulter la progression.
 
-## Démarrage local · v0.2, étape 5
+## Démarrage local · v0.2, étape 6
 
 Dans Bash ou WSL avec Docker Compose v2, libérer les ports 5432 et 8000. Conserver le fichier .env existant si PostgreSQL contient déjà des données. Compose utilise POSTGRES_PASSWORD pour joindre le service postgres. Utiliser un mot de passe local alphanumérique pour cette URL.
 
@@ -29,7 +29,7 @@ Chaque worker réserve une tâche pour 15 secondes et renouvelle sa réservation
 
 Le GET expose `attempts`, `lease_expires_at` et `next_attempt_at`. Une tentative expirée perd le droit de renouveler sa réservation et d’écrire le résultat. Cette protection couvre les écritures effectuées par le moteur dans sa transaction de fin de tâche.
 
-Pour reproduire la panne dans l’environnement de test décrit ci-dessous, arrêter le service worker puis exécuter `python -m pytest -v tests/test_recovery.py`. Le test de panne lance deux processus dédiés et tue le premier après un renouvellement. Il faut compter environ 25 secondes.
+Pour reproduire la panne dans l’environnement de test décrit ci-dessous, arrêter le service worker puis exécuter `python -m pytest -v tests/test_recovery.py`. Le test de panne lance deux processus dédiés et tue le premier après un renouvellement. Les deux scénarios de panne prennent environ 40 secondes au total.
 
 ## Dépendances
 
@@ -78,11 +78,23 @@ La CI exécute ensuite `python tests/check_compose.py` sur une pile isolée. Ce 
 - [x] Démarrer l’API, le worker et PostgreSQL avec Docker Compose.
 - [x] Exécuter un workflow selon les dépendances entre ses tâches.
 - [x] Reprendre les tâches après expiration de leur réservation et limiter le nombre de tentatives.
-- [ ] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
+- [x] Rendre l’écriture du rapport idempotente avec une clé stable et une contrainte d’unicité.
 - [ ] Ajouter le journal d’événements, l’annulation, la relance manuelle et le suivi via WebSocket.
 - [ ] Tester les pannes et les accès concurrents avec pytest et GitHub Actions.
 
-## Démonstration prévue
+## Vérifier la reprise après écriture du rapport
 
-Le workflow lit une candidature fictive, extrait les compétences et enregistre un rapport. On arrête le premier worker après l’écriture du rapport et avant qu’il déclare la tâche terminée. Un second worker reprend la dernière tâche. Le workflow se termine avec deux tentatives pour cette tâche et un seul rapport en base.
+La migration 0004 impose une contrainte unique sur `reports.task_run_id`. L’identifiant de la tâche reste stable entre deux tentatives. Chaque tentative reçoit son propre jeton de réservation.
 
+Le worker vérifie sa réservation, écrit le rapport et valide cette transaction. Il vérifie de nouveau la réservation avant de confirmer la réussite. Si le premier processus meurt entre ces deux opérations, la tentative suivante retrouve l’identifiant et le contenu du rapport initial grâce à `ON CONFLICT DO NOTHING` puis `SELECT`. Cette garantie concerne les rapports PostgreSQL.
+
+Après installation des dépendances de test et chargement du fichier .env dans Bash, exécuter les commandes suivantes avec PostgreSQL démarré.
+
+```bash
+docker compose stop worker
+alembic upgrade head
+python -m pytest -v tests/test_recovery.py::test_crash_after_report_commit
+docker compose start worker
+```
+
+Le test arrête un processus dédié juste après la validation du rapport. Il vérifie que le rapport existe pendant que la tâche est encore en cours, puis lance un second processus. Après expiration, la lecture et l’extraction comptent chacune une tentative. L’écriture en compte deux et le rapport conserve son identifiant initial.

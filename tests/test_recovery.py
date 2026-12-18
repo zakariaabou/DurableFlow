@@ -1,5 +1,6 @@
 import asyncio
 import multiprocessing
+import os
 import time
 from uuid import UUID
 
@@ -152,3 +153,80 @@ def test_retry_limit():
         run = client.get(f"/workflows/{run_id}").json()
         assert run["status"] == "failed"
         assert len(run["tasks"][0]["attempts"]) == 3
+
+
+def crash_after_report_commit(run_id):
+    persist = worker.persist_report
+
+    async def persist_then_exit(engine, task, content):
+        report = await persist(engine, task, content)
+        assert report is not None
+        # Kill only this spawned test process, before finish_task can acknowledge.
+        os._exit(73)
+
+    worker.persist_report = persist_then_exit
+    run_worker(run_id, block=False)
+
+
+async def read_reports(task_id):
+    engine = create_engine()
+    try:
+        async with engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT id, content FROM reports WHERE task_run_id = :task_id"),
+                {"task_id": task_id},
+            )
+            return [(str(row.id), row.content) for row in rows]
+    finally:
+        await engine.dispose()
+
+
+async def run_parents(run_id):
+    engine = create_engine()
+    try:
+        assert await worker.run_once(engine, run_id)
+        assert await worker.run_once(engine, run_id)
+    finally:
+        await engine.dispose()
+
+
+def run_process(target, args, expected_exit):
+    process = multiprocessing.get_context("spawn").Process(target=target, args=args)
+    process.start()
+    try:
+        process.join(timeout=40)
+        assert process.exitcode == expected_exit
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=5)
+
+
+def test_crash_after_report_commit():
+    with TestClient(app) as client:
+        run_id = submit(client, "candidate_report")
+        url = f"/workflows/{run_id}"
+        asyncio.run(run_parents(run_id))
+        run_process(crash_after_report_commit, (run_id,), expected_exit=73)
+
+        interrupted = client.get(url).json()
+        pending = next(t for t in interrupted["tasks"] if t["name"] == "save_report")
+        assert pending["status"] == "running"
+        assert pending["result"] is None
+        task_id = UUID(pending["id"])
+        original, = asyncio.run(read_reports(task_id))
+        assert original[1] == {"skills": ["Python"]}
+
+        run_process(run_worker, (run_id, False), expected_exit=0)
+        recovered = client.get(url).json()
+        assert recovered["status"] == "succeeded"
+        tasks = {t["name"]: t for t in recovered["tasks"]}
+        assert {name: task["attempt"] for name, task in tasks.items()} == {
+            "read_candidate": 1,
+            "extract_skills": 1,
+            "save_report": 2,
+        }
+        saved = tasks["save_report"]
+        assert [a["status"] for a in saved["attempts"]] == ["expired", "succeeded"]
+        assert saved["result"] == {"report_id": original[0], **original[1]}
+        assert asyncio.run(read_reports(task_id)) == [original]
